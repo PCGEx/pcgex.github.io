@@ -1,4 +1,4 @@
-// KWEAVE_NOISE_VERSION 4
+// KWEAVE_NOISE_VERSION 5
 
 // ====== Noise Math (Shared Utilities) ======
 
@@ -38,6 +38,22 @@ float KweaveHash01(int x, int y, int z)
 float KweaveHash11(int x, int y, int z)
 {
     return KweaveHash01(x, y, z) * 2.0 - 1.0;
+}
+
+// Where the feature point of a cell sits in it: an offset in [0,1) on each axis.
+// Each axis hashes the cell coordinates in an order of its own, with a salt of
+// its own. Three hashes of the same arguments agree (and `cx + Seed, cy, cz` /
+// `cx, cy + Seed, cz` / `cx, cy, cz + Seed` are the same arguments at Seed 0),
+// which puts every feature point on the diagonal of its cell. None of the three
+// orders is (x, y, z): the offset is also unrelated to what a noise hashes per
+// cell in that order (Voronoi's cell value, the Spots radius, the Gabor weight).
+float3 KweaveCellJitter(int cx, int cy, int cz, int Seed)
+{
+    return float3(
+        KweaveHash01(cy + Seed + 1618, cz, cx),
+        KweaveHash01(cz + Seed + 2719, cx, cy),
+        KweaveHash01(cx + Seed + 3142, cz, cy)
+    );
 }
 
 // Permutation-style hash (replaces table lookup)
@@ -494,9 +510,10 @@ float KweaveNoiseWorleyCore(float3 Position, float Frequency, int Seed, float Ji
         int cz = zi + dz;
 
         // Random point within cell
-        float px = (float)cx + KweaveHash01(cx + Seed, cy, cz) * Jitter + (1.0 - Jitter) * 0.5;
-        float py = (float)cy + KweaveHash01(cx, cy + Seed, cz) * Jitter + (1.0 - Jitter) * 0.5;
-        float pz = (float)cz + KweaveHash01(cx, cy, cz + Seed) * Jitter + (1.0 - Jitter) * 0.5;
+        float3 jit = KweaveCellJitter(cx, cy, cz, Seed);
+        float px = (float)cx + jit.x * Jitter + (1.0 - Jitter) * 0.5;
+        float py = (float)cy + jit.y * Jitter + (1.0 - Jitter) * 0.5;
+        float pz = (float)cz + jit.z * Jitter + (1.0 - Jitter) * 0.5;
 
         float3 diff = pos - float3(px, py, pz);
         float dist = dot(diff, diff);
@@ -556,9 +573,10 @@ float KweaveNoiseVoronoiCore(float3 Position, float Frequency, int Seed, float J
         int cy = yi + dy;
         int cz = zi + dz;
 
-        float px = (float)cx + KweaveHash01(cx + Seed, cy, cz) * Jitter + (1.0 - Jitter) * 0.5;
-        float py = (float)cy + KweaveHash01(cx, cy + Seed, cz) * Jitter + (1.0 - Jitter) * 0.5;
-        float pz = (float)cz + KweaveHash01(cx, cy, cz + Seed) * Jitter + (1.0 - Jitter) * 0.5;
+        float3 jit = KweaveCellJitter(cx, cy, cz, Seed);
+        float px = (float)cx + jit.x * Jitter + (1.0 - Jitter) * 0.5;
+        float py = (float)cy + jit.y * Jitter + (1.0 - Jitter) * 0.5;
+        float pz = (float)cz + jit.z * Jitter + (1.0 - Jitter) * 0.5;
 
         float3 diff = pos - float3(px, py, pz);
         float dist = dot(diff, diff);
@@ -624,9 +642,10 @@ float KweaveNoiseSpotsCore(float3 Position, float Frequency, int Seed, float Spo
         int cz = zi + dz;
 
         // Spot center with jitter
-        float px = (float)cx + 0.5 + (KweaveHash01(cx + Seed, cy, cz) - 0.5) * Jitter * 2.0;
-        float py = (float)cy + 0.5 + (KweaveHash01(cx, cy + Seed, cz) - 0.5) * Jitter * 2.0;
-        float pz = (float)cz + 0.5 + (KweaveHash01(cx, cy, cz + Seed) - 0.5) * Jitter * 2.0;
+        float3 jit = KweaveCellJitter(cx, cy, cz, Seed);
+        float px = (float)cx + 0.5 + (jit.x - 0.5) * Jitter * 2.0;
+        float py = (float)cy + 0.5 + (jit.y - 0.5) * Jitter * 2.0;
+        float pz = (float)cz + 0.5 + (jit.z - 0.5) * Jitter * 2.0;
 
         float3 diff = pos - float3(px, py, pz);
         float dist = length(diff);
@@ -1119,10 +1138,11 @@ float KweaveNoiseGaborCore(float3 Position, float Frequency, int Seed, float3 Di
 
         for (int i = 0; i < ImpulsesPerCell; i++)
         {
-            // Random impulse position
-            float ipx = (float)nx + KweaveHash01(nx + Seed, ny + i, nz);
-            float ipy = (float)ny + KweaveHash01(nx + i, ny + Seed, nz);
-            float ipz = (float)nz + KweaveHash01(nx, ny, nz + Seed + i);
+            // Random impulse position: impulse i of a cell is its feature point at Seed + i
+            float3 ij = KweaveCellJitter(nx, ny, nz, Seed + i);
+            float ipx = (float)nx + ij.x;
+            float ipy = (float)ny + ij.y;
+            float ipz = (float)nz + ij.z;
 
             float3 delta = pos - float3(ipx, ipy, ipz);
 

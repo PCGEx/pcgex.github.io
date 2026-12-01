@@ -1,6 +1,6 @@
 // =============================================================================
 // Kweave Compute Source -- Utility functions for Kweave-generated PCG GPU nodes.
-// KWEAVE_CS_VERSION 4
+// KWEAVE_CS_VERSION 6
 //
 // Managed by Kweave -- do not edit manually if using the Kweave Bridge.
 // These functions are prefixed with "Kweave" to avoid name collisions.
@@ -81,18 +81,21 @@ float4x4 KweaveQuatToMatrix(half4 Q)
     );
 }
 
-// --- Quaternion from Euler angles (pitch, yaw, roll in degrees) ---
+// --- Quaternion from a rotator (pitch, yaw, roll in degrees) ---
+// FRotator::Quaternion(), term for term: yaw turns about Z, pitch about Y and
+// roll about X, with UE's signs (a positive pitch raises the forward axis).
+// The components are those of a Rotator attribute: x = pitch, y = yaw, z = roll.
 half4 KweaveQuatFromRotator(half3 PitchYawRollDeg)
 {
-    half3 Rad = radians(PitchYawRollDeg) * 0.5;
+    half3 Rad = radians(fmod(PitchYawRollDeg, 360.0)) * 0.5;
     half3 C = cos(Rad);
     half3 S = sin(Rad);
 
     return half4(
-        C.y * S.x * C.z + S.y * C.x * S.z,   // X
-        S.y * C.x * C.z - C.y * S.x * S.z,   // Y
-        C.y * C.x * S.z - S.y * S.x * C.z,   // Z
-        C.y * C.x * C.z + S.y * S.x * S.z    // W
+        C.z * S.x * S.y - S.z * C.x * C.y,    // X
+        -C.z * S.x * C.y - S.z * C.x * S.y,   // Y
+        C.z * C.x * S.y - S.z * S.x * C.y,    // Z
+        C.z * C.x * C.y + S.z * S.x * S.y     // W
     );
 }
 
@@ -105,38 +108,44 @@ half4 KweaveQuatInverse(half4 Q)
     return half4(-Q.xyz, Q.w) / max(LenSq, 0.0001);
 }
 
-// --- Quaternion to Euler angles (pitch, yaw, roll in degrees) ---
+// --- Quaternion to a rotator (pitch, yaw, roll in degrees) ---
+// FQuat::Rotator(), term for term: the inverse of KweaveQuatFromRotator.
 half3 KweaveQuatToRotator(half4 Q)
 {
-    // Pitch (X rotation)
-    half SinP = 2.0 * (Q.w * Q.x - Q.y * Q.z);
-    half Pitch = (abs(SinP) >= 1.0) ? sign(SinP) * 90.0 : degrees(asin(SinP));
+    half SingularityTest = Q.z * Q.x - Q.w * Q.y;
 
-    // Yaw (Y rotation)
-    half SinY = 2.0 * (Q.w * Q.y + Q.x * Q.z);
-    half CosY = 1.0 - 2.0 * (Q.x * Q.x + Q.y * Q.y);
-    half Yaw = degrees(atan2(SinY, CosY));
+    // Pitch at +-90: yaw and roll turn about the same axis, and yaw takes it all
+    if (abs(SingularityTest) > 0.4999995)
+    {
+        half Side = sign(SingularityTest);
+        // FRotator::NormalizeAxis: into [0, 360), then into (-180, 180]
+        half Yaw = fmod(Side * 2.0 * degrees(atan2(Q.x, Q.w)), 360.0);
+        Yaw += (Yaw < 0.0) ? 360.0 : 0.0;
+        Yaw -= (Yaw > 180.0) ? 360.0 : 0.0;
+        return half3(Side * 90.0, Yaw, 0.0);
+    }
 
-    // Roll (Z rotation)
-    half SinR = 2.0 * (Q.w * Q.z + Q.x * Q.y);
-    half CosR = 1.0 - 2.0 * (Q.x * Q.x + Q.z * Q.z);
-    half Roll = degrees(atan2(SinR, CosR));
-
-    return half3(Pitch, Yaw, Roll);
+    return half3(
+        degrees(asin(2.0 * SingularityTest)),
+        degrees(atan2(2.0 * (Q.w * Q.z + Q.x * Q.y), 1.0 - 2.0 * (Q.y * Q.y + Q.z * Q.z))),
+        degrees(atan2(-2.0 * (Q.w * Q.x + Q.y * Q.z), 1.0 - 2.0 * (Q.x * Q.x + Q.y * Q.y)))
+    );
 }
 
-// --- Combine two rotators (Euler angles in degrees) via quaternion multiply ---
+// --- Combine two rotators (pitch, yaw, roll in degrees) ---
+// UKismetMathLibrary::ComposeRotators (Blueprint's Combine Rotators): the
+// rotation of A first, then that of B.
 half3 KweaveCombineRotator(half3 A, half3 B)
 {
     half4 QA = KweaveQuatFromRotator(A);
     half4 QB = KweaveQuatFromRotator(B);
 
-    // Quaternion multiply: QA * QB
+    // Quaternion multiply: QB * QA (the one on the right is applied first)
     half4 R;
-    R.x = QA.w * QB.x + QA.x * QB.w + QA.y * QB.z - QA.z * QB.y;
-    R.y = QA.w * QB.y - QA.x * QB.z + QA.y * QB.w + QA.z * QB.x;
-    R.z = QA.w * QB.z + QA.x * QB.y - QA.y * QB.x + QA.z * QB.w;
-    R.w = QA.w * QB.w - QA.x * QB.x - QA.y * QB.y - QA.z * QB.z;
+    R.x = QB.w * QA.x + QB.x * QA.w + QB.y * QA.z - QB.z * QA.y;
+    R.y = QB.w * QA.y - QB.x * QA.z + QB.y * QA.w + QB.z * QA.x;
+    R.z = QB.w * QA.z + QB.x * QA.y - QB.y * QA.x + QB.z * QA.w;
+    R.w = QB.w * QA.w - QB.x * QA.x - QB.y * QA.y - QB.z * QA.z;
 
     return KweaveQuatToRotator(R);
 }
